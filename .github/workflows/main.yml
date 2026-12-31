@@ -1,0 +1,53 @@
+name: Build NEXORA Windows EXE
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: read
+concurrency:
+  group: nexora-windows-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Extract NEXORA ZIP
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem -Path . -Filter 'NEXORA-projeto-corrigido.zip' -File | Select-Object -First 1
+          if (!$zip) { $zip = Get-ChildItem -Path . -Filter 'NEXORA-projeto.zip' -File | Select-Object -First 1 }
+          if (!$zip) { throw 'Não encontrei NEXORA-projeto-corrigido.zip nem NEXORA-projeto.zip na raiz.' }
+          New-Item -ItemType Directory -Force -Path extracted | Out-Null
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath extracted -Force
+          $pkg = Get-ChildItem extracted -Filter package.json -Recurse | Select-Object -First 1
+          if (!$pkg) { throw 'package.json não encontrado dentro do ZIP.' }
+          "PROJECT_DIR=$($pkg.Directory.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npm install --no-audit --no-fund
+      - name: Build EXE
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npm run dist
+      - name: Verify EXEs
+        shell: pwsh
+        run: |
+          $release = Join-Path $env:PROJECT_DIR 'release'
+          $files = Get-ChildItem $release -Filter *.exe -ErrorAction SilentlyContinue
+          if (!$files -or $files.Count -lt 2) { throw 'Não foram encontrados os dois EXEs.' }
+          $files | ForEach-Object { Write-Host $_.FullName }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NEXORA-Windows-EXE
+          path: ${{ env.PROJECT_DIR }}/release/*.exe
+          if-no-files-found: error
+          retention-days: 30
