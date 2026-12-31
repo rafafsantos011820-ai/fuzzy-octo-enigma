@@ -1,5 +1,5 @@
 
-name: NEXORA - Windows EXE Builder
+name: NEXORA - Windows EXE
 
 on:
   workflow_dispatch:
@@ -15,7 +15,7 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - name: Checkout
+      - name: Checkout Repository
         uses: actions/checkout@v4
 
       - name: Setup Node.js
@@ -23,27 +23,54 @@ jobs:
         with:
           node-version: 20
 
-      - name: Find NEXORA project
+      - name: Extract NEXORA ZIP if necessary
         shell: pwsh
         run: |
-          $pkg = Get-ChildItem . -Filter package.json -File -Recurse |
+          $workspace = $env:GITHUB_WORKSPACE
+
+          $existing = Get-ChildItem $workspace -Filter package.json -File -Recurse |
+            Where-Object { $_.FullName -notmatch '\\node_modules\\' } |
+            Select-Object -First 1
+
+          if (!$existing) {
+            $zips = Get-ChildItem $workspace -Filter "*.zip" -File -Recurse |
+              Where-Object { $_.Name -like "*NEXORA*" }
+
+            if (!$zips) {
+              throw "Nenhum projeto NEXORA ou ZIP encontrado."
+            }
+
+            foreach ($zip in $zips) {
+              $destination = Join-Path $workspace "NEXORA-EXTRACTED"
+              New-Item -ItemType Directory -Force $destination | Out-Null
+
+              Expand-Archive -LiteralPath $zip.FullName `
+                -DestinationPath $destination -Force
+            }
+          }
+
+      - name: Find project
+        shell: pwsh
+        run: |
+          $pkg = Get-ChildItem $env:GITHUB_WORKSPACE `
+            -Filter package.json -File -Recurse |
             Where-Object {
               $_.FullName -notmatch '\\node_modules\\' -and
-              (Get-Content $_.FullName -Raw) -match '"electron-builder"'
+              (Get-Content $_.FullName -Raw) -match 'electron-builder'
             } |
             Select-Object -First 1
 
           if (!$pkg) {
-            throw "Nao encontrei o package.json do NEXORA."
+            throw "package.json do NEXORA nao encontrado."
           }
 
           $dir = $pkg.Directory.FullName
-          Write-Host "Projeto encontrado: $dir"
 
           if (!(Test-Path "$dir/src/electron.js")) {
-            throw "electron.js nao encontrado."
+            throw "Arquivo electron.js nao encontrado."
           }
 
+          Write-Host "Projeto encontrado: $dir"
           "PROJECT_DIR=$dir" >> $env:GITHUB_ENV
 
       - name: Install dependencies
@@ -52,31 +79,35 @@ jobs:
           Set-Location $env:PROJECT_DIR
           npm install --no-audit --no-fund
 
-      - name: Build NEXORA
+      - name: Compile NEXORA
         shell: pwsh
         run: |
           Set-Location $env:PROJECT_DIR
           npm run dist
 
-      - name: Verify executables
+      - name: Collect EXE files
         shell: pwsh
         run: |
           $release = Join-Path $env:PROJECT_DIR "release"
 
           $files = Get-ChildItem $release -Filter "*.exe" -File
 
-          $files | ForEach-Object {
-            Write-Host "GERADO: $($_.Name)"
+          if (!$files -or $files.Count -lt 2) {
+            throw "Os dois executaveis nao foram gerados."
           }
 
-          if ($files.Count -lt 2) {
-            throw "Build incompleto: eram esperados dois EXEs."
+          $output = Join-Path $env:GITHUB_WORKSPACE "NEXORA-EXE"
+          New-Item -ItemType Directory -Force $output | Out-Null
+
+          foreach ($file in $files) {
+            Copy-Item $file.FullName $output
+            Write-Host "EXE: $($file.Name)"
           }
 
-      - name: Upload NEXORA EXE
+      - name: Upload Windows Executables
         uses: actions/upload-artifact@v4
         with:
-          name: NEXORA-WINDOWS
-          path: ${{ env.PROJECT_DIR }}/release/*.exe
+          name: NEXORA-WINDOWS-EXE
+          path: NEXORA-EXE/*.exe
           if-no-files-found: error
           retention-days: 30
