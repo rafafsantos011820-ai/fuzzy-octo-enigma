@@ -1,5 +1,5 @@
 
-name: NEXORA - Extract and Validate
+name: NEXORA - Build Windows EXE
 
 on:
   workflow_dispatch:
@@ -12,59 +12,70 @@ permissions:
   contents: read
 
 jobs:
-  extract:
+  build:
+    name: Compile NEXORA for Windows
     runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
-      - name: Checkout Repository
+      - name: Download Repository
         uses: actions/checkout@v4
 
-      - name: Locate NEXORA ZIP
+      - name: Configure Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: nexora/package.json
+
+      - name: Check Project Structure
         shell: pwsh
         run: |
-          $zip = Get-ChildItem `
-            -Path $env:GITHUB_WORKSPACE `
-            -Filter "*.zip" `
-            -File `
-            -Recurse |
-            Where-Object {
-              $_.Name -like "NEXORA*.zip"
-            } |
-            Sort-Object LastWriteTime -Descending |
-            Select-Object -First 1
+          $required = @(
+            "nexora/package.json",
+            "nexora/src/electron.js",
+            "nexora/src/server.js",
+            "nexora/public/index.html"
+          )
 
-          if (!$zip) {
-            Write-Host "ZIP files found:"
-            Get-ChildItem $env:GITHUB_WORKSPACE -Recurse -Filter "*.zip" |
-              ForEach-Object { Write-Host $_.FullName }
-
-            throw "Nenhum ZIP NEXORA encontrado no repositorio."
+          foreach ($file in $required) {
+            if (!(Test-Path $file)) {
+              throw "Arquivo obrigatorio nao encontrado: $file"
+            }
           }
 
-          Write-Host "Arquivo encontrado: $($zip.FullName)"
-          echo "ZIP_PATH=$($zip.FullName)" >> $env:GITHUB_ENV
+          Write-Host "Estrutura do NEXORA validada!"
 
-      - name: Extract NEXORA ZIP
+      - name: Install Dependencies
+        working-directory: nexora
+        run: npm install --no-audit --no-fund
+
+      - name: Compile Windows Application
+        working-directory: nexora
+        run: npm run dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Verify Generated EXE
         shell: pwsh
         run: |
-          $destination = Join-Path $env:GITHUB_WORKSPACE "NEXORA-EXTRACTED"
+          $files = Get-ChildItem "nexora/release" -Filter "*.exe" -File
 
-          New-Item -ItemType Directory -Force -Path $destination | Out-Null
+          if (!$files -or $files.Count -lt 2) {
+            Write-Host "Conteudo da pasta release:"
+            Get-ChildItem "nexora/release" -Recurse
+            throw "ERRO: Os executaveis nao foram gerados!"
+          }
 
-          Expand-Archive `
-            -LiteralPath $env:ZIP_PATH `
-            -DestinationPath $destination `
-            -Force
+          foreach ($file in $files) {
+            Write-Host "EXE GERADO: $($file.FullName)"
+            Write-Host "Tamanho: $($file.Length) bytes"
+          }
 
-          Write-Host "NEXORA extraido com sucesso!"
-
-          Get-ChildItem $destination -Recurse -File |
-            Select-Object -First 50 FullName
-
-      - name: Upload Extracted Project
+      - name: Upload Windows EXE
         uses: actions/upload-artifact@v4
         with:
-          name: NEXORA-Discord-Redesign
-          path: NEXORA-EXTRACTED/
+          name: NEXORA-WINDOWS-EXECUTABLES
+          path: nexora/release/*.exe
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 30
