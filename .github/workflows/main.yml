@@ -1,81 +1,82 @@
 
-name: NEXORA - Build Windows EXE
+name: NEXORA - Windows EXE Builder
 
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
-      - master
+    branches: [main, master]
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Compile NEXORA for Windows
     runs-on: windows-latest
     timeout-minutes: 45
 
     steps:
-      - name: Download Repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Configure Node.js
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
-          cache-dependency-path: nexora/package.json
 
-      - name: Check Project Structure
+      - name: Find NEXORA project
         shell: pwsh
         run: |
-          $required = @(
-            "nexora/package.json",
-            "nexora/src/electron.js",
-            "nexora/src/server.js",
-            "nexora/public/index.html"
-          )
+          $pkg = Get-ChildItem . -Filter package.json -File -Recurse |
+            Where-Object {
+              $_.FullName -notmatch '\\node_modules\\' -and
+              (Get-Content $_.FullName -Raw) -match '"electron-builder"'
+            } |
+            Select-Object -First 1
 
-          foreach ($file in $required) {
-            if (!(Test-Path $file)) {
-              throw "Arquivo obrigatorio nao encontrado: $file"
-            }
+          if (!$pkg) {
+            throw "Nao encontrei o package.json do NEXORA."
           }
 
-          Write-Host "Estrutura do NEXORA validada!"
+          $dir = $pkg.Directory.FullName
+          Write-Host "Projeto encontrado: $dir"
 
-      - name: Install Dependencies
-        working-directory: nexora
-        run: npm install --no-audit --no-fund
+          if (!(Test-Path "$dir/src/electron.js")) {
+            throw "electron.js nao encontrado."
+          }
 
-      - name: Compile Windows Application
-        working-directory: nexora
-        run: npm run dist
-        env:
-          GH_TOKEN: ${{ github.token }}
+          "PROJECT_DIR=$dir" >> $env:GITHUB_ENV
 
-      - name: Verify Generated EXE
+      - name: Install dependencies
         shell: pwsh
         run: |
-          $files = Get-ChildItem "nexora/release" -Filter "*.exe" -File
+          Set-Location $env:PROJECT_DIR
+          npm install --no-audit --no-fund
 
-          if (!$files -or $files.Count -lt 2) {
-            Write-Host "Conteudo da pasta release:"
-            Get-ChildItem "nexora/release" -Recurse
-            throw "ERRO: Os executaveis nao foram gerados!"
+      - name: Build NEXORA
+        shell: pwsh
+        run: |
+          Set-Location $env:PROJECT_DIR
+          npm run dist
+
+      - name: Verify executables
+        shell: pwsh
+        run: |
+          $release = Join-Path $env:PROJECT_DIR "release"
+
+          $files = Get-ChildItem $release -Filter "*.exe" -File
+
+          $files | ForEach-Object {
+            Write-Host "GERADO: $($_.Name)"
           }
 
-          foreach ($file in $files) {
-            Write-Host "EXE GERADO: $($file.FullName)"
-            Write-Host "Tamanho: $($file.Length) bytes"
+          if ($files.Count -lt 2) {
+            throw "Build incompleto: eram esperados dois EXEs."
           }
 
-      - name: Upload Windows EXE
+      - name: Upload NEXORA EXE
         uses: actions/upload-artifact@v4
         with:
-          name: NEXORA-WINDOWS-EXECUTABLES
-          path: nexora/release/*.exe
+          name: NEXORA-WINDOWS
+          path: ${{ env.PROJECT_DIR }}/release/*.exe
           if-no-files-found: error
           retention-days: 30
